@@ -1,10 +1,17 @@
 use serde_json::{json, Value};
 use tauri_plugin_updater::Update;
 
+/// The signed update asset this platform installs from a GitHub release.
+pub const UPDATE_ASSET: &str = if cfg!(all(windows, target_arch = "aarch64")) {
+    "timi-windows-arm64-setup.exe"
+} else if cfg!(windows) {
+    "timi-windows-x64-setup.exe"
+} else {
+    "timi-mac-universal.app.tar.gz"
+};
+
 pub fn allowed_release_url(url: &str, version: &str) -> bool {
-    url == format!(
-        "https://github.com/Tynamix/timi/releases/download/v{version}/timi-mac-universal.app.tar.gz"
-    )
+    url == format!("https://github.com/Tynamix/timi/releases/download/v{version}/{UPDATE_ASSET}")
 }
 
 #[derive(Default)]
@@ -13,6 +20,9 @@ pub struct Updates {
     pub release: Option<Update>,
     pub installed: bool,
     pub error: Option<Value>,
+    /// The verified Windows installer, staged until quit() has been saved.
+    #[cfg(windows)]
+    pub installer: Option<std::path::PathBuf>,
 }
 
 impl Updates {
@@ -61,8 +71,21 @@ mod tests {
 
     #[test]
     fn downloads_are_confined_to_the_versioned_repository_asset() {
-        let valid = "https://github.com/Tynamix/timi/releases/download/v1.2.3/timi-mac-universal.app.tar.gz";
+        let valid =
+            format!("https://github.com/Tynamix/timi/releases/download/v1.2.3/{UPDATE_ASSET}");
+        let valid = valid.as_str();
         assert!(allowed_release_url(valid, "1.2.3"));
+        let others = [
+            "timi-mac-universal.app.tar.gz",
+            "timi-windows-x64-setup.exe",
+            "timi-windows-arm64-setup.exe",
+        ];
+        for other in others.into_iter().filter(|other| *other != UPDATE_ASSET) {
+            assert!(!allowed_release_url(
+                &valid.replace(UPDATE_ASSET, other),
+                "1.2.3"
+            ));
+        }
         for url in [
             valid.replace("https:", "http:"),
             valid.replace("github.com", "github.com.example.org"),

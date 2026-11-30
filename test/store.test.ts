@@ -4,16 +4,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import { TrackingApplication } from '../src/core/application.js';
 import { SqliteStore } from '../src/core/store.js';
 import { DEFAULT_SETTINGS } from '../src/core/model.js';
 
 const BASE = Date.UTC(2026, 9, 12, 10);
 
-function databasePath(t: TestContext) {
+// Remove directories after every test has closed its databases: Windows cannot
+// delete an open SQLite file, and per-test hooks run in registration order.
+const directories: string[] = [];
+after(() => { for (const directory of directories) rmSync(directory, { recursive: true, force: true }); });
+
+function databasePath(_t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'timi-store-test-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  directories.push(directory);
   return join(directory, 'timi.sqlite');
 }
 
@@ -190,7 +195,9 @@ test('an actual SIGKILL preserves WAL checkpoints and recovers uncertainty witho
     app.checkpoint();
     process.kill(process.pid, 'SIGKILL');
   `], { cwd: process.cwd(), env: { ...process.env, TIMI_CRASH_DATABASE: path }, encoding: 'utf8' });
-  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  // Windows has no signals: Node terminates the process immediately with exit code 1.
+  if (process.platform === 'win32') assert.equal(child.status, 1, child.stderr);
+  else assert.equal(child.signal, 'SIGKILL', child.stderr);
   const store = new SqliteStore(path);
   t.after(() => store.close());
   const app = new TrackingApplication(store, () => BASE + 3_600_000);

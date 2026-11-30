@@ -1,5 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+#[path = "engine_jsc.rs"]
+mod engine;
+#[cfg(not(target_os = "macos"))]
+#[path = "engine_portable.rs"]
 mod engine;
 mod platform;
 #[cfg(test)]
@@ -18,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::{NewWindowResponse, PermissionResponse},
     Emitter, Manager, WebviewUrl, WebviewWindow,
@@ -72,6 +77,16 @@ fn ok(value: Value) -> Value {
 }
 fn err(value: Value) -> Value {
     json!({"ok":false,"error":value})
+}
+/// Windows keeps at most 127 UTF-16 units (plus a terminator) of tray hover text.
+fn notification_area_text(text: &str) -> String {
+    let mut units = 0;
+    text.chars()
+        .take_while(|character| {
+            units += character.len_utf16();
+            units <= 127
+        })
+        .collect()
 }
 fn duration(ms: f64) -> String {
     let minutes = (ms / 60_000.0).floor() as u64;
@@ -198,15 +213,45 @@ impl Desktop {
         self.updates.phase = "installing";
         self.update_changed(app);
         let mut installed = self.updates.installed;
+        #[cfg(not(windows))]
         let result = updates::finish_update(self, &mut installed, || {
             release.install(bytes).map_err(|_| failure("UPDATE_ERROR"))
         });
+        // On Windows, "installed" means the verified installer is staged on disk.
+        #[cfg(windows)]
+        let result = {
+            let mut staged = self.updates.installer.take();
+            let result = updates::finish_update(self, &mut installed, || {
+                staged = Some(
+                    platform::stage_installer(&release.version, bytes)
+                        .map_err(|_| failure("UPDATE_ERROR"))?,
+                );
+                Ok(())
+            });
+            self.updates.installer = staged;
+            result
+        };
         self.updates.installed = installed;
         match result {
+            #[cfg(not(windows))]
             Ok(()) => {
                 self.quitting = true;
                 platform::allow_termination();
                 app.request_restart();
+            }
+            // Windows replaces the application only after this process has exited:
+            // the verified installer starts once quit() has been saved durably.
+            #[cfg(windows)]
+            Ok(()) => {
+                self.quitting = true;
+                platform::allow_termination();
+                match self.updates.installer.take() {
+                    Some(installer) if platform::launch_installer(&installer).is_ok() => {
+                        app.exit(0)
+                    }
+                    // Tracking is already stopped and saved: restart this version cleanly.
+                    _ => app.request_restart(),
+                }
             }
             Err(problem) => {
                 self.updates.failed(problem.clone());
@@ -282,19 +327,7 @@ impl Desktop {
         if let Some(window) = app.get_webview_window(kind) {
             if kind == "entry" {
                 if let Some(tray) = app.tray_by_id("timi") {
-                    let entry_window = window.clone();
-                    let _ = tray.with_inner_tray_icon(move |inner| {
-                        if let (Some(item), Ok(native)) =
-                            (inner.ns_status_item(), entry_window.ns_window())
-                        {
-                            unsafe {
-                                platform::position_entry(
-                                    native,
-                                    (&*item as *const _ as *mut std::ffi::c_void).cast(),
-                                );
-                            }
-                        }
-                    });
+                    platform::position_entry(&window, &tray);
                 }
             }
             let _ = window.show();
@@ -336,11 +369,7 @@ impl Desktop {
             self.foreground(app, "clarification");
         } else if let Some(window) = app.get_webview_window("clarification") {
             if !window.is_visible().unwrap_or(false) {
-                if let Ok(native) = window.ns_window() {
-                    unsafe {
-                        platform::show_inactive(native);
-                    }
-                }
+                platform::show_inactive(&window);
             }
         }
     }
@@ -393,12 +422,21 @@ impl Desktop {
                 } else {
                     ""
                 };
-                let _ = tray.set_title(Some(format!("{prefix}{text}{update}")));
-                let _ = tray.set_tooltip(Some(format!(
+                let title = format!("{prefix}{text}{update}");
+                let tooltip = format!(
                     "timi · {remainder}{}: {}\n{status}",
                     self.msg("today"),
                     duration(state["todayMs"].as_f64().unwrap_or(0.0))
-                )));
+                );
+                // The Windows notification area has no text beside icons; the
+                // hover text carries the same display as the macOS menu bar title.
+                if cfg!(windows) {
+                    let _ = tray
+                        .set_tooltip(Some(notification_area_text(&format!("{title}\n{tooltip}"))));
+                } else {
+                    let _ = tray.set_title(Some(title));
+                    let _ = tray.set_tooltip(Some(tooltip));
+                }
             }
         }
         let _ = app.emit("timi:changed", ());
@@ -537,7 +575,7 @@ impl Desktop {
             "snapshot" => self.call("snapshot", value),
             "command" => self.execute(app, value),
             "environment" => Ok(
-                json!({"locale":self.locale,"version":app.package_info().version.to_string(),"packaged":platform::is_packaged(),"loginAvailable":platform::is_packaged(),"launchAtLogin":platform::login_status()=="enabled","launchAtLoginStatus":platform::login_status()}),
+                json!({"locale":self.locale,"version":app.package_info().version.to_string(),"platform":if cfg!(windows) {"windows"} else {"macos"},"packaged":platform::is_packaged(),"loginAvailable":platform::is_packaged(),"launchAtLogin":platform::login_status()=="enabled","launchAtLoginStatus":platform::login_status()}),
             ),
             "login" => {
                 let enabled = value.as_bool().ok_or_else(|| failure("INVALID_COMMAND"))?;
@@ -592,7 +630,7 @@ impl Desktop {
 #[tauri::command]
 fn desktop(app: App, window: WebviewWindow, action: String, value: Value) -> Value {
     let label = window.label();
-    let expected = format!("tauri://localhost/index.html?window={label}");
+    let expected = platform::app_url(label);
     if !["entry", "overview", "clarification"].contains(&label)
         || window
             .url()
@@ -688,7 +726,7 @@ fn make_window(app: &App, kind: &str) -> tauri::Result<()> {
         "clarification" => (580.0, 570.0),
         _ => (440.0, 570.0),
     };
-    let expected = format!("tauri://localhost/index.html?window={kind}");
+    let expected = platform::app_url(kind);
     let window = tauri::WebviewWindowBuilder::new(
         app,
         kind,
@@ -707,7 +745,9 @@ fn make_window(app: &App, kind: &str) -> tauri::Result<()> {
     .resizable(kind == "overview")
     .minimizable(kind != "clarification")
     .maximizable(kind == "overview")
-    .skip_taskbar(true)
+    // The macOS app has no Dock icon. On Windows, the resizable overview keeps a
+    // taskbar button so it can be found again behind other windows.
+    .skip_taskbar(!(cfg!(windows) && kind == "overview"))
     .always_on_top(kind == "clarification")
     .visible_on_all_workspaces(kind == "clarification")
     .background_color(tauri::window::Color(245, 244, 239, 255))
@@ -721,12 +761,8 @@ fn make_window(app: &App, kind: &str) -> tauri::Result<()> {
         let _ = window.set_title(&title);
     })
     .build()?;
-    unsafe {
-        platform::configure_window(window.ns_window()?, kind == "clarification");
-    }
-    window.with_webview(|webview| unsafe {
-        platform::harden_webview(webview.inner());
-    })?;
+    platform::configure_window(&window, kind == "clarification")?;
+    platform::harden_webview(&window)?;
     // Electron's dimensions included the title bar; Tauri's builder uses content dimensions.
     let scale = window.scale_factor()?;
     let frame_height =
@@ -753,6 +789,7 @@ fn make_window(app: &App, kind: &str) -> tauri::Result<()> {
                     let _ = window.emit("timi:focus", ());
                 } else if label == "entry" {
                     let _ = window.hide();
+                    platform::entry_dismissed();
                 }
             }
         }
@@ -761,14 +798,32 @@ fn make_window(app: &App, kind: &str) -> tauri::Result<()> {
     Ok(())
 }
 
-fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    let data = std::env::args()
+/// The tracking database location. Windows uses the app's local (non-roaming)
+/// profile folder, separate from the per-user install directory
+/// `%LOCALAPPDATA%\timi`: a SQLite file must never be synchronized while open.
+fn data_directory(app: &App) -> Option<PathBuf> {
+    std::env::args()
         .find_map(|arg| arg.strip_prefix("--data-directory=").map(PathBuf::from))
-        .unwrap_or_else(|| app.path().data_dir().unwrap().join("timi"));
+        .or_else(|| {
+            if cfg!(windows) {
+                app.path().app_local_data_dir().ok()
+            } else {
+                app.path().data_dir().ok().map(|path| path.join("timi"))
+            }
+        })
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    let data = data_directory(app.handle()).ok_or("Invalid data path")?;
     std::fs::create_dir_all(&data)?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))?;
+    // The Windows per-user profile is already private to the account.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))?;
+    }
     let engine = Engine::new(
         data.join("tracking.sqlite")
             .to_str()
@@ -810,7 +865,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         state.updates.phase != "disabled",
         None::<&str>,
     )?;
-    let quit = MenuItem::with_id(app, "quit", state.msg("quit"), true, Some("Cmd+Q"))?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        state.msg("quit"),
+        true,
+        cfg!(target_os = "macos").then_some("Cmd+Q"),
+    )?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
@@ -818,11 +879,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             &entry, &stop, &overview, &settings, &update, &separator, &quit,
         ],
     )?;
+    // Windows would attach an application menu to every window as a menu bar;
+    // WebView2 already provides the standard editing shortcuts there.
+    #[cfg(target_os = "macos")]
     let main_menu = Menu::with_items(
         app,
         &[
-            &Submenu::with_items(app, "timi", true, &[&update, &quit])?,
-            &Submenu::with_items(
+            &tauri::menu::Submenu::with_items(app, "timi", true, &[&update, &quit])?,
+            &tauri::menu::Submenu::with_items(
                 app,
                 state.msg("edit"),
                 true,
@@ -838,6 +902,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             )?,
         ],
     )?;
+    #[cfg(target_os = "macos")]
     app.set_menu(main_menu)?;
     app.manage(TrayMenu {
         menu: menu.clone(),
@@ -845,10 +910,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         update,
     });
     app.manage(Mutex::new(state));
+    // macOS tints the template glyph for the menu bar; Windows needs a colored icon.
+    #[cfg(target_os = "macos")]
+    let icon = include_bytes!("../../assets/tray.png");
+    #[cfg(not(target_os = "macos"))]
+    let icon = include_bytes!("../../assets/tray-windows.png");
     let tray = TrayIconBuilder::with_id("timi")
-        .icon(tauri::image::Image::from_bytes(include_bytes!(
-            "../../assets/tray.png"
-        ))?)
+        .icon(tauri::image::Image::from_bytes(icon)?)
         .icon_as_template(true)
         .title("■ 0:00")
         .tooltip("timi")
@@ -866,9 +934,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 let app = tray.app_handle();
                 let shared = app.state::<Shared>();
                 let mut state = shared.lock().unwrap();
-                if app
-                    .get_webview_window("entry")
-                    .is_some_and(|w| w.is_visible().unwrap_or(false))
+                // Clicking the Windows tray first takes focus from the entry, which
+                // hides it. That click closes the entry rather than reopening it.
+                if platform::entry_just_dismissed()
+                    || app
+                        .get_webview_window("entry")
+                        .is_some_and(|w| w.is_visible().unwrap_or(false))
                 {
                     state.hide(app, "entry");
                 } else {
@@ -877,23 +948,32 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .build(app)?;
-    tray.with_inner_tray_icon(|inner| {
-        if let Some(item) = inner.ns_status_item() {
-            unsafe {
-                platform::set_tray_font((&*item as *const _ as *mut std::ffi::c_void).cast());
-            }
-        }
-    })?;
+    platform::prepare_tray(&tray)?;
     for kind in ["entry", "overview", "clarification"] {
         make_window(app.handle(), kind)?;
     }
     let handle = app.handle().clone();
     platform::install(move |event| {
         if matches!(event, platform::Event::Shutdown) {
+            // A re-entrant end-session query keeps Windows waiting (shutdown is
+            // blocked until allowed); quit from the message loop instead.
+            #[cfg(windows)]
+            if handle.state::<Shared>().try_lock().is_err() {
+                platform::defer(event);
+                return;
+            }
             native_quit(&handle);
             return;
         }
         let shared = handle.state::<Shared>();
+        // Win32 can deliver a sent system message while the main thread is still
+        // inside a locked section. Retry it from the message loop instead.
+        #[cfg(windows)]
+        let Ok(mut state) = shared.try_lock() else {
+            platform::defer(event);
+            return;
+        };
+        #[cfg(not(windows))]
         let mut state = shared.lock().unwrap();
         match event {
             platform::Event::Presence => {
@@ -1030,8 +1110,7 @@ fn main() {
                 } else {
                     ("timi could not open its time records. Your data has not been replaced. Check that the data folder is accessible and that no other timi version is running, then try again.", "Close")
                 };
-                let path = std::env::args().find_map(|arg| arg.strip_prefix("--data-directory=").map(PathBuf::from))
-                    .or_else(|| app.path().data_dir().ok().map(|path| path.join("timi")));
+                let path = data_directory(app.handle());
                 let message = path.map(|path| format!("{message}\n\n{}", path.display())).unwrap_or_else(|| message.into());
                 platform::startup_error(&message, exit);
                 Err(error)
@@ -1049,6 +1128,7 @@ fn main() {
                 native_quit(app);
             }
         }
+        #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
             if let Some(shared) = app.try_state::<Shared>() {
                 shared.lock().unwrap().entry(app);

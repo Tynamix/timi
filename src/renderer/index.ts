@@ -43,6 +43,31 @@ const de: Record<keyof typeof en, string> = {
   errorStorage: 'timi konnte die Daten nicht speichern oder lesen. Der vorherige Zustand wurde erhalten. Prüfe freien Speicherplatz und Ordnerzugriff und versuche es erneut.', errorStorageVersion: 'Diese Daten stammen aus einer neueren timi-Version. Sie wurden nicht ersetzt.', errorStorageInvalid: 'Die gespeicherten Daten können nicht sicher gelesen werden. Sie wurden nicht ersetzt.', errorCommand: 'Diese Aktion ist gerade nicht möglich.', errorProjectExists: 'Ein Projekt mit diesem Namen existiert bereits. Wähle einen anderen Namen.', errorInvalidProject: 'Gib ein gültiges Projekt ein oder wähle eines aus.', errorProjectMissing: 'Dieses Projekt wurde nicht gefunden. Aktualisiere die Ansicht und versuche es erneut.', errorPending: 'Kläre die offene Zeitspanne, bevor du Arbeit oder eine Pause startest.', errorOverlap: 'Dieser Zeitraum überschneidet sich mit gespeicherter oder laufender Arbeit oder einer Pause. Passe die Grenzen an; kein Eintrag wurde geändert.', errorRecordMissing: 'Dieser Eintrag existiert nicht mehr. Schließe den Editor und versuche es erneut.', errorClock: 'Die Systemuhr wurde zurückgestellt oder ist ungültig. Prüfe Datum und Uhrzeit und versuche es erneut.', errorGeneric: 'Die Aktion konnte nicht abgeschlossen werden. Bitte versuche es erneut.', errorActivity: 'Die macOS-Inaktivität konnte nicht gelesen werden. Versuche es erneut; timi hat den vorherigen Zustand erhalten.', errorLogin: 'Die macOS-Anmeldeeinstellung konnte nicht aktualisiert werden. Prüfe Systemeinstellungen → Allgemein → Anmeldeobjekte.', errorConflictTime: 'Überschneidung: {start} – {end}.', errorDetailsProject: 'Projekt: {project}.', dismissError: 'Meldung schließen', close: 'Schließen', refresh: 'Aktualisieren', noProject: 'Kein Projekt',
 };
 type TextKey = keyof typeof en;
+// Windows wording for the few texts that name the operating system or its settings.
+const windows: Record<Locale, Partial<Record<TextKey, string>>> = {
+  en: {
+    updateHelp: 'Checks GitHub at startup and every six hours. Your time records stay on this PC. Installation restarts timi with tracking stopped.',
+    updateError: 'The update could not be completed. Check your internet connection, then retry. Tracking remains available.',
+    updateRestartError: 'The update is ready. timi stays open until your time records can be saved. Retry the restart.',
+    menuBarDisplay: 'Notification area', settingsIntro: 'A few preferences. Everything stays on this PC.',
+    loginHelp: 'Start in the notification area, ready for you to choose a project.', loginUnavailable: 'Available in the installed Windows app.',
+    loginApproval: 'Enable timi in Task Manager → Startup apps to turn this on.', version: 'Version {version} · Windows 10+',
+    clarificationIdle: 'You were away from your keyboard or your PC was locked or asleep. Choose how to record the whole interval.',
+    errorActivity: 'Windows inactivity could not be read. Please try again; timi has kept the previous state.',
+    errorLogin: 'The Windows startup setting could not be updated. Check Task Manager → Startup apps.',
+  },
+  de: {
+    updateHelp: 'Prüft GitHub beim Start und alle sechs Stunden. Deine Zeitdaten bleiben auf diesem PC. Die Installation startet timi mit gestoppter Erfassung neu.',
+    updateError: 'Das Update konnte nicht abgeschlossen werden. Prüfe deine Internetverbindung und versuche es erneut. Die Zeiterfassung bleibt verfügbar.',
+    updateRestartError: 'Das Update ist bereit. timi bleibt geöffnet, bis deine Zeitdaten gespeichert werden können. Versuche den Neustart erneut.',
+    menuBarDisplay: 'Infobereich', settingsIntro: 'Ein paar Vorlieben. Alles bleibt auf diesem PC.',
+    loginHelp: 'Startet im Infobereich der Taskleiste, bereit für deine Projektwahl.', loginUnavailable: 'In der installierten Windows-App verfügbar.',
+    loginApproval: 'Aktiviere timi im Task-Manager unter Autostart-Apps, um dies einzuschalten.', version: 'Version {version} · Windows 10+',
+    clarificationIdle: 'Du warst nicht an der Tastatur, oder dein PC war gesperrt oder im Energiesparmodus. Ordne die gesamte Zeitspanne zu.',
+    errorActivity: 'Die Windows-Inaktivität konnte nicht gelesen werden. Versuche es erneut; timi hat den vorherigen Zustand erhalten.',
+    errorLogin: 'Die Windows-Autostart-Einstellung konnte nicht aktualisiert werden. Prüfe Task-Manager → Autostart-Apps.',
+  },
+};
 let locale: Locale = 'en';
 let env: Environment;
 let state: Snapshot;
@@ -98,7 +123,7 @@ function renderUpdates(status: UpdateStatus): void {
 }
 
 function t(key: TextKey, values: Record<string, string | number> = {}): string {
-  let value: string = (locale === 'de' ? de : en)[key];
+  let value: string = (env?.platform === 'windows' ? windows[locale][key] : undefined) ?? (locale === 'de' ? de : en)[key];
   for (const [name, replacement] of Object.entries(values)) value = value.replaceAll(`{${name}}`, String(replacement));
   return value;
 }

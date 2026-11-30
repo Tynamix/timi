@@ -5,23 +5,8 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Activity {
-    pub idle_ms: u64,
-    pub locked: bool,
-    pub sleeping: bool,
-}
-
-#[derive(Clone, Debug)]
-pub enum Event {
-    /// Runs synchronously before macOS is allowed to sleep. Sample/checkpoint
-    /// here, before returning from the callback; do not defer persistence.
-    Presence,
-    Shutdown,
-    NotificationAccepted(String),
-    NotificationFailed(String),
-    NotificationClicked,
-}
+use super::{Activity, Event};
+use tauri::{tray::TrayIcon, WebviewWindow};
 
 type Callback = Box<dyn Fn(Event) + Send + Sync>;
 static CALLBACK: OnceLock<Callback> = OnceLock::new();
@@ -177,33 +162,57 @@ pub fn allow_termination() {
     }
 }
 
-/// Apply the original native window behavior. Call on the main thread with the
-/// NSWindow pointer returned by Tauri, while that window remains alive.
-pub unsafe fn configure_window(window: *mut c_void, clarification: bool) {
-    timi_platform_configure_window(window, i32::from(clarification));
+/// Apply the original native window behavior. Call on the main thread while
+/// the window remains alive.
+pub fn configure_window(window: &WebviewWindow, clarification: bool) -> tauri::Result<()> {
+    let native = window.ns_window()?;
+    unsafe { timi_platform_configure_window(native, i32::from(clarification)) };
+    Ok(())
 }
 
-/// Preserve stable-width digits in the menu bar. The pointer must identify a live
-/// NSStatusItem; call on the main thread after creating the tray icon.
-pub unsafe fn set_tray_font(status_item: *mut c_void) {
-    timi_platform_set_tray_font(status_item);
+/// Preserve stable-width digits in the menu bar. Call on the main thread after
+/// creating the tray icon.
+pub fn prepare_tray(tray: &TrayIcon) -> tauri::Result<()> {
+    tray.with_inner_tray_icon(|inner| {
+        if let Some(item) = inner.ns_status_item() {
+            unsafe { timi_platform_set_tray_font((&*item as *const _ as *mut c_void).cast()) };
+        }
+    })
 }
 
 /// Anchor the entry to its live menu-bar button using AppKit screen points.
-/// Both pointers must remain alive; call on the main thread before showing.
-pub unsafe fn position_entry(window: *mut c_void, status_item: *mut c_void) {
-    timi_platform_position_entry(window, status_item);
+/// Call on the main thread before showing.
+pub fn position_entry(window: &WebviewWindow, tray: &TrayIcon) {
+    let entry_window = window.clone();
+    let _ = tray.with_inner_tray_icon(move |inner| {
+        if let (Some(item), Ok(native)) = (inner.ns_status_item(), entry_window.ns_window()) {
+            unsafe {
+                timi_platform_position_entry(native, (&*item as *const _ as *mut c_void).cast());
+            }
+        }
+    });
 }
 
-/// Main-thread defense in depth for a live WKWebView returned by Tauri. Strict
-/// CSP remains necessary from the first document load because rules compile
-/// asynchronously. This preserves Wry's navigation and permission delegates.
-pub unsafe fn harden_webview(webview: *mut c_void) {
-    timi_platform_harden_webview(webview);
+/// Main-thread defense in depth for the live WKWebView. Strict CSP remains
+/// necessary from the first document load because rules compile asynchronously.
+/// This preserves Wry's navigation and permission delegates.
+pub fn harden_webview(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|webview| unsafe {
+        timi_platform_harden_webview(webview.inner());
+    })
 }
 
 /// Restore an existing clarification after unlock without taking keyboard focus.
 /// Tauri's regular `show()` calls makeKeyAndOrderFront on macOS.
-pub unsafe fn show_inactive(window: *mut c_void) {
-    timi_platform_show_inactive(window);
+pub fn show_inactive(window: &WebviewWindow) {
+    if let Ok(native) = window.ns_window() {
+        unsafe { timi_platform_show_inactive(native) };
+    }
+}
+
+/// The menu-bar button never takes focus from the entry; nothing to remember.
+pub fn entry_dismissed() {}
+
+pub fn entry_just_dismissed() -> bool {
+    false
 }
