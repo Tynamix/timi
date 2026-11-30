@@ -8,29 +8,50 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { DatabaseSync as NodeDatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
+import { rustEnvironment } from '../../scripts/rust-environment.mjs';
 
-if (process.platform !== 'darwin') {
-  console.log('Native JavaScriptCore integration requires macOS.');
-  process.exit(0);
-}
+// macOS ships JavaScriptCore; every other platform uses the portable Boa engine.
+// `--portable` runs the portable engine on macOS too, with identical checks.
+const portable = process.platform !== 'darwin' || process.argv.includes('--portable');
+const engineName = portable ? 'the portable engine' : 'JavaScriptCore';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const directory = await mkdtemp(join(tmpdir(), 'timi-native-engine-'));
-const driver = join(directory, 'driver');
+let driver = join(directory, 'driver');
+// Windows ignores TZ for system time conversions. In CI the suite switches the
+// real system time zone; elsewhere it leaves the developer's settings alone.
+const windowsZones = { 'Europe/Berlin': 'W. Europe Standard Time', 'America/New_York': 'Eastern Standard Time' };
+const switchZones = process.platform === 'win32' && Boolean(process.env.CI);
+function useZone(zone) {
+  if (!switchZones) return;
+  const result = spawnSync('tzutil', ['/s', windowsZones[zone]], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+}
+const originalZone = switchZones ? spawnSync('tzutil', ['/g'], { encoding: 'utf8' }).stdout.trim() : '';
 const aliases = { 'node:sqlite': join(root, 'src/native/sqlite.ts'), 'node:crypto': join(root, 'src/native/crypto.ts') };
 const bundle = async (entry, output) => build({ entryPoints: [join(root, entry)], outfile: output,
   bundle: true, format: 'iife', platform: 'browser', target: 'safari15', alias: aliases });
 function run(source, path, requests, zone = 'Europe/Berlin') {
+  useZone(zone);
   const child = spawnSync(driver, [source, path], { encoding: 'utf8', env: { ...process.env, TZ: zone },
     input: requests.map(request => JSON.stringify(request)).join('\n') + '\n' });
   assert.equal(child.status, 0, child.stderr || child.error?.message);
   return child.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 try {
-  const compiled = spawnSync('clang', ['-fobjc-arc', '-Wall', '-Wextra', '-Wno-unused-parameter',
-    '-framework', 'Foundation', '-framework', 'JavaScriptCore', '-lsqlite3',
-    join(root, 'src-tauri/native/engine.m'), join(root, 'src/native/engine-test-driver.m'), '-o', driver], { encoding: 'utf8' });
-  assert.equal(compiled.status, 0, compiled.stderr || compiled.error?.message);
-  if (compiled.stderr) process.stderr.write(compiled.stderr);
+  if (portable) {
+    const { cargo, env } = rustEnvironment();
+    const target = resolve(process.env.CARGO_TARGET_DIR || join(root, 'src-tauri/target'));
+    const compiled = spawnSync(cargo, ['build', '--manifest-path', join(root, 'src-tauri/Cargo.toml'),
+      '-p', 'timi-engine', '--example', 'driver', '--profile', 'engine-test'], { stdio: 'inherit', env });
+    assert.equal(compiled.status, 0, compiled.error?.message);
+    driver = join(target, 'engine-test', 'examples', process.platform === 'win32' ? 'driver.exe' : 'driver');
+  } else {
+    const compiled = spawnSync('clang', ['-fobjc-arc', '-Wall', '-Wextra', '-Wno-unused-parameter',
+      '-framework', 'Foundation', '-framework', 'JavaScriptCore', '-lsqlite3',
+      join(root, 'src-tauri/native/engine.m'), join(root, 'src/native/engine-test-driver.m'), '-o', driver], { encoding: 'utf8' });
+    assert.equal(compiled.status, 0, compiled.stderr || compiled.error?.message);
+    if (compiled.stderr) process.stderr.write(compiled.stderr);
+  }
   const tests = join(directory, 'tests.js');
   const backend = join(directory, 'backend.js');
   await Promise.all([bundle('src/native/engine-tests.ts', tests), bundle('src/native/backend.ts', backend)]);
@@ -118,14 +139,19 @@ try {
     } }],
   });
   let originalCount = 0;
-  for (const zone of ['Europe/Berlin', 'America/New_York']) {
+  const zones = process.platform === 'win32' && !switchZones ? [] : ['Europe/Berlin', 'America/New_York'];
+  if (!zones.length) console.log('skip - time zone suites on Windows switch the system zone and run only in CI');
+  for (const zone of zones) {
     const fixtures = join(directory, zone.replaceAll('/', '-'));
     await mkdir(fixtures);
     await Promise.all(Array.from({ length: 100 }, (_, index) => mkdir(join(fixtures, String(index + 1)))));
     const [suite] = run(originalSuite, fixtures, [{ method: 'report', args: null }], zone);
     assert.equal(suite.ok, true);
     originalCount += suite.value.passed.length;
-    console.log(`ok - ${suite.value.passed.length} original application tests execute in JavaScriptCore (${zone})`);
+    console.log(`ok - ${suite.value.passed.length} original application tests execute in ${engineName} (${zone})`);
   }
   console.log(`${report.value.passed.length + 3} native integration tests and ${originalCount} original application test executions passed.`);
-} finally { await rm(directory, { recursive: true, force: true }); }
+} finally {
+  if (originalZone) spawnSync('tzutil', ['/s', originalZone]);
+  await rm(directory, { recursive: true, force: true });
+}

@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -33,16 +33,82 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+        if: runner.os != 'Windows'
+      # Release scripting and its tests target macOS; Ubuntu runs them too.
+      - name: Typecheck, application tests and build
+        if: runner.os == 'Windows'
+        run: npm run typecheck && node --import tsx --test "test/*.test.ts" && npm run build
       - uses: dtolnay/rust-toolchain@stable
-        if: runner.os == 'macOS'
+        if: runner.os != 'Linux'
       - name: Verify native Tauri and JavaScriptCore integration
         if: runner.os == 'macOS'
         run: npm run test:native
+      - name: Verify the portable engine and Windows integration
+        if: runner.os == 'Windows'
+        run: npm run test:native
 
-  release:
-    name: Release macOS
+  plan:
+    name: Plan release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.10.0'
+          cache: npm
+      - run: npm ci
+      - name: Determine the next release version
+        id: version
+        run: node scripts/next-version.mjs
+
+  windows:
+    name: Package Windows
+    if: needs.plan.outputs.version != ''
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.10.0'
+          cache: npm
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Set the planned release version
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - name: Build and sign the Windows installer
+        run: node scripts/package-windows.mjs --signed
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: timi-windows
+          path: |
+            release/timi-windows-x64-setup.exe
+            release/timi-windows-x64-setup.exe.sig
+            release/latest-windows.json
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Release macOS and Windows
+    if: needs.plan.outputs.version != ''
+    needs: [plan, windows]
     runs-on: macos-15
     timeout-minutes: 150
     permissions:
@@ -60,6 +126,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # Published together with the macOS build in one release.
+      - uses: actions/download-artifact@v8
+        with:
+          name: timi-windows
+          path: release
       - name: Validate signing inputs
         id: signing-inputs
         shell: bash

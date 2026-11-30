@@ -2,7 +2,7 @@
   "name": "timi",
   "version": "1.0.1",
   "private": true,
-  "description": "Private, local menu-bar time tracking for macOS",
+  "description": "Private, local time tracking for macOS and Windows",
   "license": "MIT",
   "engines": {
     "node": ">=22.14.0"
@@ -16,6 +16,7 @@
     "test:native": "npm run build && node scripts/native-smoke.mjs",
     "package": "node scripts/package.mjs",
     "package:universal": "node scripts/package.mjs --universal",
+    "package:windows": "node scripts/package-windows.mjs",
     "check": "npm run typecheck && npm test && npm run build",
     "release": "semantic-release",
     "test:engine": "npm run build && node src/native/test-engine.mjs",

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -41,14 +41,71 @@ test('macOS CI verifies native Rust and JavaScriptCore and installs both release
   assert.match(workflow, /targets: aarch64-apple-darwin,x86_64-apple-darwin/);
 });
 
-test('releases publish the universal DMG, signed updater bundle, manifest and final checksums', () => {
+test('releases publish the universal DMG, the Windows installer, both update signatures, manifest and final checksums', () => {
   const [, exec] = releaseConfig.plugins.find(plugin => plugin[0] === '@semantic-release/exec');
   const [, github] = releaseConfig.plugins.find(plugin => plugin[0] === '@semantic-release/github');
   assert.equal(exec.prepareCmd, 'node scripts/prepare-release.mjs');
-  assert.deepEqual(github.assets.map(asset => asset.path), ['release/timi-mac-universal.dmg', 'release/timi-mac-universal.app.tar.gz', 'release/timi-mac-universal.app.tar.gz.sig', 'release/latest.json', 'release/SHA256SUMS']);
+  assert.deepEqual(github.assets.map(asset => asset.path), ['release/timi-mac-universal.dmg', 'release/timi-mac-universal.app.tar.gz', 'release/timi-mac-universal.app.tar.gz.sig',
+    'release/timi-windows-x64-setup.exe', 'release/timi-windows-x64-setup.exe.sig', 'release/latest.json', 'release/SHA256SUMS']);
   assert.match(github.releaseBodyTemplate, /timi-mac-universal\.dmg/);
   assert.match(github.releaseBodyTemplate, /notarized by Apple/);
+  assert.match(github.releaseBodyTemplate, /timi-windows-x64-setup\.exe/);
+  assert.match(github.releaseBodyTemplate, /--ignore-missing -c SHA256SUMS/);
   assert.doesNotMatch(github.releaseBodyTemplate, /\.zip|Open Anyway|ad-hoc/);
+});
+
+test('CI verifies Windows and builds the signed installer for the planned version before one combined release', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/verify-and-release.yml', import.meta.url), 'utf8');
+  const section = name => {
+    const start = workflow.indexOf(`\n  ${name}:\n`);
+    assert.notEqual(start, -1, name);
+    const next = workflow.slice(start + 1).search(/\n  [a-z]+:\n/);
+    return workflow.slice(start, next < 0 ? undefined : start + 1 + next);
+  };
+  assert.match(section('verify'), /os: \[ubuntu-24\.04, macos-15, windows-2025\]/);
+  assert.match(section('verify'), /name: Verify the portable engine and Windows integration\n\s+if: runner\.os == 'Windows'\n\s+run: npm run test:native/);
+  assert.match(section('plan'), /needs: verify/);
+  assert.match(section('plan'), /fetch-depth: 0/);
+  assert.match(section('plan'), /run: node scripts\/next-version\.mjs/);
+  const windows = section('windows');
+  assert.match(windows, /if: needs\.plan\.outputs\.version != ''/);
+  assert.match(windows, /VERSION: \$\{\{ needs\.plan\.outputs\.version \}\}\n\s+run: npm version "\$VERSION" --no-git-tag-version --allow-same-version/);
+  assert.match(windows, /run: node scripts\/package-windows\.mjs --signed\n\s+env:\n\s+TAURI_SIGNING_PRIVATE_KEY: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY \}\}/);
+  assert.match(windows, /if-no-files-found: error/);
+  for (const file of ['timi-windows-x64-setup.exe', 'timi-windows-x64-setup.exe.sig', 'latest-windows.json']) assert.match(windows, new RegExp(`release/${file.replaceAll('.', '\\.')}\n`));
+  const release = section('release');
+  assert.match(release, /needs: \[plan, windows\]/);
+  assert.match(release, /uses: actions\/download-artifact@v8\n\s+with:\n\s+name: timi-windows\n\s+path: release\n/);
+  assert.ok(release.indexOf('download-artifact') < release.indexOf('run: npm run release'));
+});
+
+test('the release planner predicts semantic-release versions from tags and conventional commits', async () => {
+  const { nextVersion } = await import('../scripts/next-version.mjs');
+  const git = (tags, log) => (...args) => args[0] === 'tag' ? tags.join('\n') : (assert.deepEqual(args.slice(2), tags.length ? ['v1.10.0..HEAD'] : ['HEAD']), log);
+  const entry = (hash, message) => `${hash}\x1f${message}\x1e`;
+  const tags = ['v1.2.0', 'v1.10.0', 'v1.9.3', 'not-a-version', 'v2.0.0-beta.1'];
+  assert.equal(await nextVersion({ git: git(tags, entry('a', 'fix: keep data') + entry('b', 'docs: guide')) }), '1.10.1');
+  assert.equal(await nextVersion({ git: git(tags, entry('a', 'feat: windows build') + entry('b', 'Merge pull request #1 from x/y')) }), '1.11.0');
+  assert.equal(await nextVersion({ git: git(tags, entry('a', 'fix: storage\n\nBREAKING CHANGE: migrate')) }), '2.0.0');
+  assert.equal(await nextVersion({ git: git(tags, entry('a', 'ci: pipeline') + entry('b', 'chore: tidy')) }), '');
+  assert.equal(await nextVersion({ git: git(tags, '') }), '');
+  assert.equal(await nextVersion({ git: git([], entry('a', 'feat: first')) }), '1.0.0');
+});
+
+test('preparing a release refuses to start without the signed Windows installer for the same version', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'timi-prepare-release-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const script = new URL('../scripts/prepare-release.mjs', import.meta.url).pathname;
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+  const missing = spawnSync(process.execPath, [script], { cwd: directory, encoding: 'utf8' });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /signed Windows installer is missing/);
+  await mkdir(join(directory, 'release'));
+  await writeFile(join(directory, 'release', 'latest-windows.json'), JSON.stringify({ version: '1.2.2', platforms: {} }));
+  const stale = spawnSync(process.execPath, [script], { cwd: directory, encoding: 'utf8' });
+  assert.notEqual(stale.status, 0);
+  assert.match(stale.stderr, /Windows installer is for 1\.2\.2, but this release is 1\.2\.3/);
+  assert.deepEqual(await readdir(join(directory, 'release')), ['latest-windows.json']);
 });
 
 test('CI signing validates every secret, delegates keychain setup to the import action and cleans up certificate files', async t => {

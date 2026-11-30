@@ -6,15 +6,16 @@
 
 ### Your time. Your Mac. Your business.
 
-A private menu-bar time tracker for macOS. Set your working hours, see what's left today, and decide how time away should count.
+A private time tracker for the macOS menu bar and the Windows taskbar. Set your working hours, see what's left today, and decide how time away should count.
 
 **No account. No subscription. No cloud. Just your time.**
 
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-214f45?style=flat-square)](https://github.com/Tynamix/timi/releases/latest)
 [![Apple Silicon & Intel](https://img.shields.io/badge/Apple_Silicon_%26_Intel-universal-214f45?style=flat-square)](https://github.com/Tynamix/timi/releases/latest)
+[![Windows 10+](https://img.shields.io/badge/Windows-10%2B_x64-214f45?style=flat-square)](https://github.com/Tynamix/timi/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-214f45?style=flat-square)](LICENSE)
 
-**[Download for macOS](https://github.com/Tynamix/timi/releases/latest/download/timi-mac-universal.dmg)** · [Why timi?](#why-timi) · [Working time targets](#a-working-week-that-fits-you) · [Get started](#get-started) · [Contribute](#contribute)
+**[Download for macOS](https://github.com/Tynamix/timi/releases/latest/download/timi-mac-universal.dmg)** · **[Download for Windows](https://github.com/Tynamix/timi/releases/latest/download/timi-windows-x64-setup.exe)** · [Why timi?](#why-timi) · [Working time targets](#a-working-week-that-fits-you) · [Get started](#get-started) · [Contribute](#contribute)
 
 </div>
 
@@ -104,6 +105,8 @@ To change the start of ongoing work, click its start time in the tracker or **Ed
 
 Official releases are Developer ID signed and notarized by Apple. Notarization tickets are attached to the app and DMG for offline verification. macOS may still ask you to confirm opening an app downloaded from the internet. Releases include `SHA256SUMS` for download verification; see the [installation guide](docs/guide.md#install-and-run).
 
+**On Windows 10 or later (x64):** [download the installer](https://github.com/Tynamix/timi/releases/latest/download/timi-windows-x64-setup.exe) and run it. timi installs for your user account without administrator rights and appears in the notification area of the taskbar; click its icon to choose a project. The Windows installer is not code-signed yet, so SmartScreen may ask you to confirm (**More info → Run anyway**). In-app updates are verified with timi's own update signature.
+
 ### A few things that make the day easier
 
 | When you… | timi… |
@@ -127,20 +130,21 @@ The menu bar also makes the tracking state visible: `■` means untracked, `Ⅱ`
 Your data lives at:
 
 ```text
-~/Library/Application Support/timi/tracking.sqlite
+~/Library/Application Support/timi/tracking.sqlite   (macOS)
+%LOCALAPPDATA%\work.timi.app\tracking.sqlite          (Windows)
 ```
 
 To back up, quit timi and copy the whole data directory.
 
 SQLite transactions and durable checkpoints keep changes consistent. If a write fails, timi preserves the previous state and lets you retry; a failed quit leaves the app open. After a crash, recovery stops at the latest durable checkpoint. It never invents working time while the app was closed or resumes tracking on its own.
 
-The interface runs in Tauri’s isolated macOS WebKit webviews with a narrow, validated IPC interface and blocked renderer network access. Only the native updater contacts GitHub to check and download releases; time records are never sent. The TypeScript tracking core runs separately in system JavaScriptCore and stores records through native SQLite. Only macOS is currently supported.
+The interface runs in Tauri’s isolated webviews (WebKit on macOS, WebView2 on Windows) with a narrow, validated IPC interface and blocked renderer network access. Only the native updater contacts GitHub to check and download releases; time records are never sent. The TypeScript tracking core runs separately: in system JavaScriptCore with system SQLite on macOS, and in an embedded JavaScript engine with bundled SQLite on Windows.
 
 [Data, recovery, and migration details →](docs/guide.md#data-and-recovery)
 
 ## Run from source
 
-You'll need **macOS**, **Node.js 22.14+**, **stable Rust** (installed with rustup), and **Xcode Command Line Tools**. Dependency installation and packaging require internet access; the installed app works offline.
+You'll need **Node.js 22.14+** and **stable Rust** (installed with rustup), plus **Xcode Command Line Tools** on macOS or the **Visual Studio C++ Build Tools** on Windows 10/11 (WebView2 is preinstalled). Dependency installation and packaging require internet access; the installed app works offline.
 
 ```sh
 git clone https://github.com/Tynamix/timi.git
@@ -155,20 +159,21 @@ For a separate development database:
 npm start -- --data-directory=/tmp/timi-sandbox
 ```
 
-Built with **Tauri 2 · Rust · TypeScript · WebKit · plain HTML/CSS · SQLite**.
+Built with **Tauri 2 · Rust · TypeScript · WebKit/WebView2 · plain HTML/CSS · SQLite**.
 
 ```sh
 npm run check              # Type checking, core tests, and build
 npm run test:native        # Native engine/WebKit integration and Rust tests
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npm run package:universal  # Local development DMG for Apple Silicon and Intel
+npm run package:windows    # On Windows: local development installer (x64)
 ```
 
 See the [build guide](docs/guide.md#build-and-verify) for host-architecture builds, packaged-app checks and native testing limits.
 
 ## Contribute
 
-Bug reports, thoughtful feature ideas, and pull requests are welcome. For a bug, include your macOS and timi versions, steps to reproduce, and what you expected to happen. Please keep personal time records out of public reports.
+Bug reports, thoughtful feature ideas, and pull requests are welcome. For a bug, include your operating system and timi versions, steps to reproduce, and what you expected to happen. Please keep personal time records out of public reports.
 
 timi's focus is simple, private project time tracking. It currently has no invoices, integrations, project hierarchies, or CSV export. Changes should preserve its offline behavior, accurate accounting, and safe storage.
 

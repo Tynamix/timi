@@ -97,3 +97,13 @@ fn unreadable_database_is_preserved_on_native_worker_startup_failure() {
     assert!(Engine::new(&database.path()).is_err());
     assert_eq!(fs::read(database.path()).unwrap(), bytes);
 }
+
+#[test]
+fn windows_tray_text_fits_the_notification_area_limit() {
+    let short = "Ⅱ 1:23 ↑\ntimi · Heute: 6:37\nPause läuft";
+    assert_eq!(crate::notification_area_text(short), short);
+    let long = format!("{}🕒{}", "a".repeat(126), "tail");
+    // A surrogate pair is never split: 126 units fit, the clock emoji would need 128.
+    assert_eq!(crate::notification_area_text(&long), "a".repeat(126));
+    assert_eq!(crate::notification_area_text(&"b".repeat(300)).len(), 127);
+}

@@ -48,7 +48,7 @@ export interface UpdateStatus {
   version: string | null;
   error: AppError | null;
 }
-export interface Environment { locale: Locale; version: string; loginAvailable: boolean; launchAtLogin: boolean; launchAtLoginStatus: 'not-registered' | 'enabled' | 'requires-approval' | 'not-found'; packaged: boolean }
+export interface Environment { locale: Locale; version: string; platform: 'macos' | 'windows'; loginAvailable: boolean; launchAtLogin: boolean; launchAtLoginStatus: 'not-registered' | 'enabled' | 'requires-approval' | 'not-found'; packaged: boolean }
 export interface DesktopAPI {
   updateStatus(): Promise<Result<UpdateStatus>>;
   checkUpdate(): Promise<Result<UpdateStatus>>;

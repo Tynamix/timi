@@ -4,6 +4,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 
 export const updateArchiveName = 'timi-mac-universal.app.tar.gz';
+export const windowsInstallerName = 'timi-windows-x64-setup.exe';
+const releaseDownload = version => `https://github.com/Tynamix/timi/releases/download/v${version}`;
 
 /** Verify the CLI's Minisign output against the public key shipped in the app.
  * This also catches CI accidentally using a different release key. Runtime
@@ -31,8 +33,44 @@ export function verifyUpdateSignature(bytes, signature, publicKey, version) {
 
 export function updateManifest(version, signature) {
   if (!/^\d+\.\d+\.\d+$/.test(version) || !signature.trim()) throw new Error('Invalid updater release metadata.');
-  const platform = { url: `https://github.com/Tynamix/timi/releases/download/v${version}/${updateArchiveName}`, signature: signature.trim() };
+  const platform = { url: `${releaseDownload(version)}/${updateArchiveName}`, signature: signature.trim() };
   return { version, platforms: { 'darwin-aarch64': platform, 'darwin-x86_64': platform } };
+}
+
+/** The Windows part of the manifest. The updater downloads the NSIS installer itself. */
+export function windowsUpdateManifest(version, signature) {
+  if (!/^\d+\.\d+\.\d+$/.test(version) || !signature.trim()) throw new Error('Invalid updater release metadata.');
+  return { version, platforms: { 'windows-x86_64': { url: `${releaseDownload(version)}/${windowsInstallerName}`, signature: signature.trim() } } };
+}
+
+/** Combine both platform manifests of one release. Each half is re-verified
+ * against the public key shipped in the app before anything is published. */
+export function mergeUpdateManifests({ mac, windows, version, publicKey, artifacts }) {
+  for (const [manifest, name] of [[mac, 'macOS'], [windows, 'Windows']]) {
+    if (manifest?.version !== version) throw new Error(`The ${name} update manifest is not for version ${version}.`);
+  }
+  const expected = { ...updateManifest(version, mac.platforms['darwin-aarch64']?.signature ?? '').platforms,
+    ...windowsUpdateManifest(version, windows.platforms['windows-x86_64']?.signature ?? '').platforms };
+  const platforms = { ...mac.platforms, ...windows.platforms };
+  if (JSON.stringify(Object.keys(platforms).sort()) !== JSON.stringify(Object.keys(expected).sort())) throw new Error('Unexpected updater platforms.');
+  for (const [key, platform] of Object.entries(expected)) {
+    if (platforms[key].url !== platform.url) throw new Error(`Unexpected update URL for ${key}.`);
+    const name = platform.url.slice(platform.url.lastIndexOf('/') + 1);
+    verifyUpdateSignature(artifacts[name], platform.signature, publicKey, version);
+  }
+  return { version, platforms: expected };
+}
+
+/** Sign one update artifact with the release key and verify the result. */
+export async function signUpdateArtifact({ file, version, publicKey, environment = process.env }, run = execFileSync) {
+  if (!environment.TAURI_SIGNING_PRIVATE_KEY?.trim()) throw new Error('Signed releases require TAURI_SIGNING_PRIVATE_KEY.');
+  // Credentials remain in the environment and are never printed or passed as arguments.
+  run(process.execPath, [resolve('node_modules/@tauri-apps/cli/tauri.js'), 'signer', 'sign', '--app-version', version, file], {
+    stdio: 'ignore', env: { ...environment, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: environment.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '' },
+  });
+  const signature = (await readFile(`${file}.sig`, 'utf8')).trim();
+  verifyUpdateSignature(await readFile(file), signature, publicKey, version);
+  return signature;
 }
 
 export async function createUpdateArchive({ appPath, directory, version, publicKey, environment = process.env }, run = execFileSync) {
@@ -43,12 +81,7 @@ export async function createUpdateArchive({ appPath, directory, version, publicK
   run('tar', ['-czf', archive, '-C', dirname(appPath), basename(appPath)], {
     stdio: 'inherit', env: { ...environment, COPYFILE_DISABLE: '1' },
   });
-  // Credentials remain in the environment and are never printed or passed as arguments.
-  run(resolve('node_modules/.bin/tauri'), ['signer', 'sign', '--app-version', version, archive], {
-    stdio: 'ignore', env: { ...environment, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: environment.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '' },
-  });
-  const signature = (await readFile(`${archive}.sig`, 'utf8')).trim();
-  verifyUpdateSignature(await readFile(archive), signature, publicKey, version);
+  const signature = await signUpdateArtifact({ file: archive, version, publicKey, environment }, run);
   await writeFile(join(directory, 'latest.json'), JSON.stringify(updateManifest(version, signature), null, 2) + '\n');
   return archive;
 }

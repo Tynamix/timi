@@ -25,11 +25,20 @@
     "active": true,
     "targets": ["app"],
     "category": "Productivity",
-    "icon": ["../assets/timi.icns", "../assets/timi.png"],
+    "icon": ["../assets/timi.icns", "../assets/timi.ico", "../assets/timi.png"],
     "macOS": {
       "minimumSystemVersion": "13.0",
       "entitlements": "../assets/entitlements.plist",
       "infoPlist": "Info.plist"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English", "German"],
+        "displayLanguageSelector": false,
+        "installerIcon": "../assets/timi.ico"
+      },
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }
     }
   },
   "plugins": {
