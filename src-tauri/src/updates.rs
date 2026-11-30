@@ -2,7 +2,9 @@ use serde_json::{json, Value};
 use tauri_plugin_updater::Update;
 
 /// The signed update asset this platform installs from a GitHub release.
-pub const UPDATE_ASSET: &str = if cfg!(windows) {
+pub const UPDATE_ASSET: &str = if cfg!(all(windows, target_arch = "aarch64")) {
+    "timi-windows-arm64-setup.exe"
+} else if cfg!(windows) {
     "timi-windows-x64-setup.exe"
 } else {
     "timi-mac-universal.app.tar.gz"
@@ -73,13 +75,18 @@ mod tests {
             format!("https://github.com/Tynamix/timi/releases/download/v1.2.3/{UPDATE_ASSET}");
         let valid = valid.as_str();
         assert!(allowed_release_url(valid, "1.2.3"));
-        let other = if cfg!(windows) {
-            "timi-mac-universal.app.tar.gz"
-        } else {
-            "timi-windows-x64-setup.exe"
-        };
+        let others = [
+            "timi-mac-universal.app.tar.gz",
+            "timi-windows-x64-setup.exe",
+            "timi-windows-arm64-setup.exe",
+        ];
+        for other in others.into_iter().filter(|other| *other != UPDATE_ASSET) {
+            assert!(!allowed_release_url(
+                &valid.replace(UPDATE_ASSET, other),
+                "1.2.3"
+            ));
+        }
         for url in [
-            valid.replace(UPDATE_ASSET, other),
             valid.replace("https:", "http:"),
             valid.replace("github.com", "github.com.example.org"),
             valid.replace("Tynamix/timi", "someone/timi"),

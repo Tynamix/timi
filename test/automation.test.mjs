@@ -46,10 +46,12 @@ test('releases publish the universal DMG, the Windows installer, both update sig
   const [, github] = releaseConfig.plugins.find(plugin => plugin[0] === '@semantic-release/github');
   assert.equal(exec.prepareCmd, 'node scripts/prepare-release.mjs');
   assert.deepEqual(github.assets.map(asset => asset.path), ['release/timi-mac-universal.dmg', 'release/timi-mac-universal.app.tar.gz', 'release/timi-mac-universal.app.tar.gz.sig',
-    'release/timi-windows-x64-setup.exe', 'release/timi-windows-x64-setup.exe.sig', 'release/latest.json', 'release/SHA256SUMS']);
+    'release/timi-windows-x64-setup.exe', 'release/timi-windows-x64-setup.exe.sig', 'release/timi-windows-arm64-setup.exe', 'release/timi-windows-arm64-setup.exe.sig',
+    'release/latest.json', 'release/SHA256SUMS']);
   assert.match(github.releaseBodyTemplate, /timi-mac-universal\.dmg/);
   assert.match(github.releaseBodyTemplate, /notarized by Apple/);
   assert.match(github.releaseBodyTemplate, /timi-windows-x64-setup\.exe/);
+  assert.match(github.releaseBodyTemplate, /timi-windows-arm64-setup\.exe/);
   assert.match(github.releaseBodyTemplate, /--ignore-missing -c SHA256SUMS/);
   assert.doesNotMatch(github.releaseBodyTemplate, /\.zip|Open Anyway|ad-hoc/);
 });
@@ -72,10 +74,15 @@ test('CI verifies Windows and builds the signed installer for the planned versio
   assert.match(windows, /VERSION: \$\{\{ needs\.plan\.outputs\.version \}\}\n\s+run: npm version "\$VERSION" --no-git-tag-version --allow-same-version/);
   assert.match(windows, /run: node scripts\/package-windows\.mjs --signed\n\s+env:\n\s+TAURI_SIGNING_PRIVATE_KEY: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY \}\}/);
   assert.match(windows, /if-no-files-found: error/);
-  for (const file of ['timi-windows-x64-setup.exe', 'timi-windows-x64-setup.exe.sig', 'latest-windows.json']) assert.match(windows, new RegExp(`release/${file.replaceAll('.', '\\.')}\n`));
+  assert.match(windows, /name: Provide clang for ARM64\n\s+if: matrix\.arch == 'arm64'\n\s+shell: bash/);
+  const clang = /name: Provide clang for ARM64[\s\S]*?run: \|\n((?: {10}.*\n)+)/.exec(windows)[1].replace(/^ {10}/gm, '');
+  assert.equal(spawnSync('bash', ['-n'], { input: clang, encoding: 'utf8' }).status, 0);
+  assert.match(windows, /- \{ arch: x64, runner: windows-2025 \}\n\s+- \{ arch: arm64, runner: windows-11-arm \}/);
+  for (const file of ['timi-windows-${{ matrix.arch }}-setup.exe', 'timi-windows-${{ matrix.arch }}-setup.exe.sig', 'latest-windows-${{ matrix.arch }}.json']) assert.ok(windows.includes(`release/${file}\n`), file);
+  assert.match(windows, /name: timi-windows-\$\{\{ matrix\.arch \}\}\n/);
   const release = section('release');
   assert.match(release, /needs: \[plan, windows\]/);
-  assert.match(release, /uses: actions\/download-artifact@v8\n\s+with:\n\s+name: timi-windows\n\s+path: release\n/);
+  assert.match(release, /uses: actions\/download-artifact@v8\n\s+with:\n\s+pattern: timi-windows-\*\n\s+merge-multiple: true\n\s+path: release\n/);
   assert.ok(release.indexOf('download-artifact') < release.indexOf('run: npm run release'));
 });
 
@@ -99,18 +106,22 @@ test('preparing a release refuses to start without the signed Windows installer 
   await writeFile(join(directory, 'package.json'), JSON.stringify({ version: '1.2.3' }));
   const missing = spawnSync(process.execPath, [script], { cwd: directory, encoding: 'utf8' });
   assert.notEqual(missing.status, 0);
-  assert.match(missing.stderr, /signed Windows installer is missing/);
+  assert.match(missing.stderr, /signed Windows x64 installer is missing/);
   await mkdir(join(directory, 'release'));
-  await writeFile(join(directory, 'release', 'latest-windows.json'), JSON.stringify({ version: '1.2.2', platforms: {} }));
+  await writeFile(join(directory, 'release', 'latest-windows-x64.json'), JSON.stringify({ version: '1.2.3', platforms: {} }));
+  const noArm = spawnSync(process.execPath, [script], { cwd: directory, encoding: 'utf8' });
+  assert.notEqual(noArm.status, 0);
+  assert.match(noArm.stderr, /signed Windows arm64 installer is missing/);
+  await writeFile(join(directory, 'release', 'latest-windows-arm64.json'), JSON.stringify({ version: '1.2.2', platforms: {} }));
   const stale = spawnSync(process.execPath, [script], { cwd: directory, encoding: 'utf8' });
   assert.notEqual(stale.status, 0);
-  assert.match(stale.stderr, /Windows installer is for 1\.2\.2, but this release is 1\.2\.3/);
-  assert.deepEqual(await readdir(join(directory, 'release')), ['latest-windows.json']);
+  assert.match(stale.stderr, /Windows arm64 installer is for 1\.2\.2, but this release is 1\.2\.3/);
+  assert.deepEqual((await readdir(join(directory, 'release'))).sort(), ['latest-windows-arm64.json', 'latest-windows-x64.json']);
 });
 
 test('CI signing validates every secret, delegates keychain setup to the import action and cleans up certificate files', async t => {
   const workflow = await readFile(new URL('../.github/workflows/verify-and-release.yml', import.meta.url), 'utf8');
-  const scripts = [...workflow.matchAll(/        run: \|\n((?:          .*(?:\n|$))+)/g)]
+  const scripts = [...workflow.slice(workflow.indexOf('\n  release:\n')).matchAll(/        run: \|\n((?:          .*(?:\n|$))+)/g)]
     .map(match => match[1].replace(/^          /gm, ''));
   assert.equal(scripts.length, 3);
   assert.match(workflow, /  release:\n[\s\S]*?timeout-minutes: 150\n/);

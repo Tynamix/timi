@@ -12,7 +12,7 @@ A private time tracker for the macOS menu bar and the Windows taskbar. Set your 
 
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-214f45?style=flat-square)](https://github.com/Tynamix/timi/releases/latest)
 [![Apple Silicon & Intel](https://img.shields.io/badge/Apple_Silicon_%26_Intel-universal-214f45?style=flat-square)](https://github.com/Tynamix/timi/releases/latest)
-[![Windows 10+](https://img.shields.io/badge/Windows-10%2B_x64-214f45?style=flat-square)](https://github.com/Tynamix/timi/releases/latest)
+[![Windows 10+](https://img.shields.io/badge/Windows-10%2B_x64_%26_ARM-214f45?style=flat-square)](https://github.com/Tynamix/timi/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-214f45?style=flat-square)](LICENSE)
 
 **[Download for macOS](https://github.com/Tynamix/timi/releases/latest/download/timi-mac-universal.dmg)** · **[Download for Windows](https://github.com/Tynamix/timi/releases/latest/download/timi-windows-x64-setup.exe)** · [Why timi?](#why-timi) · [Working time targets](#a-working-week-that-fits-you) · [Get started](#get-started) · [Contribute](#contribute)
@@ -105,7 +105,7 @@ To change the start of ongoing work, click its start time in the tracker or **Ed
 
 Official releases are Developer ID signed and notarized by Apple. Notarization tickets are attached to the app and DMG for offline verification. macOS may still ask you to confirm opening an app downloaded from the internet. Releases include `SHA256SUMS` for download verification; see the [installation guide](docs/guide.md#install-and-run).
 
-**On Windows 10 or later (x64):** [download the installer](https://github.com/Tynamix/timi/releases/latest/download/timi-windows-x64-setup.exe) and run it. timi installs for your user account without administrator rights and appears in the notification area of the taskbar; click its icon to choose a project. The Windows installer is not code-signed yet, so SmartScreen may ask you to confirm (**More info → Run anyway**). In-app updates are verified with timi's own update signature.
+**On Windows 10 or later:** [download the x64 installer](https://github.com/Tynamix/timi/releases/latest/download/timi-windows-x64-setup.exe) — or the [ARM64 installer](https://github.com/Tynamix/timi/releases/latest/download/timi-windows-arm64-setup.exe) for Windows on ARM devices such as Snapdragon laptops — and run it. timi installs for your user account without administrator rights and appears in the notification area of the taskbar; click its icon to choose a project. The Windows installer is not code-signed yet, so SmartScreen may ask you to confirm (**More info → Run anyway**). In-app updates are verified with timi's own update signature.
 
 ### A few things that make the day easier
 
@@ -166,7 +166,7 @@ npm run check              # Type checking, core tests, and build
 npm run test:native        # Native engine/WebKit integration and Rust tests
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npm run package:universal  # Local development DMG for Apple Silicon and Intel
-npm run package:windows    # On Windows: local development installer (x64)
+npm run package:windows    # On Windows: local development installer (x64 or arm64, matching the host)
 ```
 
 See the [build guide](docs/guide.md#build-and-verify) for host-architecture builds, packaged-app checks and native testing limits.

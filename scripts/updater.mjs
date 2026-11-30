@@ -4,7 +4,13 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 
 export const updateArchiveName = 'timi-mac-universal.app.tar.gz';
-export const windowsInstallerName = 'timi-windows-x64-setup.exe';
+/** Windows architectures (Node names) and their updater platform keys. */
+export const windowsPlatforms = { x64: 'windows-x86_64', arm64: 'windows-aarch64' };
+export const windowsInstallerName = arch => {
+  if (!windowsPlatforms[arch]) throw new Error(`Unsupported Windows architecture: ${arch}`);
+  return `timi-windows-${arch}-setup.exe`;
+};
+export const windowsManifestName = arch => `latest-windows-${arch}.json`;
 const releaseDownload = version => `https://github.com/Tynamix/timi/releases/download/v${version}`;
 
 /** Verify the CLI's Minisign output against the public key shipped in the app.
@@ -37,21 +43,27 @@ export function updateManifest(version, signature) {
   return { version, platforms: { 'darwin-aarch64': platform, 'darwin-x86_64': platform } };
 }
 
-/** The Windows part of the manifest. The updater downloads the NSIS installer itself. */
-export function windowsUpdateManifest(version, signature) {
+/** One Windows architecture's part of the manifest. The updater downloads the
+ * NSIS installer itself. */
+export function windowsUpdateManifest(version, signature, arch) {
   if (!/^\d+\.\d+\.\d+$/.test(version) || !signature.trim()) throw new Error('Invalid updater release metadata.');
-  return { version, platforms: { 'windows-x86_64': { url: `${releaseDownload(version)}/${windowsInstallerName}`, signature: signature.trim() } } };
+  return { version, platforms: { [windowsPlatforms[arch]]: { url: `${releaseDownload(version)}/${windowsInstallerName(arch)}`, signature: signature.trim() } } };
 }
 
-/** Combine both platform manifests of one release. Each half is re-verified
- * against the public key shipped in the app before anything is published. */
+/** Combine the macOS manifest and one manifest per Windows architecture. Every
+ * part is re-verified against the public key shipped in the app before anything
+ * is published; a release must contain every supported architecture. */
 export function mergeUpdateManifests({ mac, windows, version, publicKey, artifacts }) {
-  for (const [manifest, name] of [[mac, 'macOS'], [windows, 'Windows']]) {
+  if (!Array.isArray(windows) || windows.length !== Object.keys(windowsPlatforms).length) throw new Error('Every Windows architecture needs an update manifest.');
+  for (const [manifest, name] of [[mac, 'macOS'], ...windows.map(manifest => [manifest, 'Windows'])]) {
     if (manifest?.version !== version) throw new Error(`The ${name} update manifest is not for version ${version}.`);
   }
+  const windowsPlatformsFound = Object.assign({}, ...windows.map(manifest => manifest.platforms));
   const expected = { ...updateManifest(version, mac.platforms['darwin-aarch64']?.signature ?? '').platforms,
-    ...windowsUpdateManifest(version, windows.platforms['windows-x86_64']?.signature ?? '').platforms };
-  const platforms = { ...mac.platforms, ...windows.platforms };
+    ...Object.assign({}, ...Object.entries(windowsPlatforms).map(([arch, key]) =>
+      windowsUpdateManifest(version, windowsPlatformsFound[key]?.signature ?? '', arch).platforms)) };
+  const platforms = { ...mac.platforms, ...windowsPlatformsFound };
+  if (windows.some(manifest => Object.keys(manifest.platforms).length !== 1)) throw new Error('Unexpected updater platforms.');
   if (JSON.stringify(Object.keys(platforms).sort()) !== JSON.stringify(Object.keys(expected).sort())) throw new Error('Unexpected updater platforms.');
   for (const [key, platform] of Object.entries(expected)) {
     if (platforms[key].url !== platform.url) throw new Error(`Unexpected update URL for ${key}.`);
